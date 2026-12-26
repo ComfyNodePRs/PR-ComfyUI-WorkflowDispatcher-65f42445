@@ -57,27 +57,67 @@ class DispatcherTests(unittest.TestCase):
     def test_switch_pairs_fifo_and_return_to_normal(self):
         after = (self.inputs["model_after_lora"], self.inputs["clip_after_lora"])
         before = (self.inputs["model_before_lora"], self.inputs["clip_before_lora"])
-        normal = (*after, "base, trigger", "normal")
+        normal = (*after, "base, trigger", "normal", None)
         self.assertEqual(self.dispatch(apply_lora_to_instruction=False), normal)
-        first = self.publish("A", apply_lora=False)
-        second = self.publish("B", apply_lora=True, direct_output=False)
+        first = self.publish("A", apply_lora=False, filename="Scene01")
+        second = self.publish("B", apply_lora=True, direct_output=False, filename="第2話")
         os.utime(second, (1000000000, 1000000000))
         self.assertTrue(math.isnan(self.node.IS_CHANGED(**self.inputs)))
         self.assertTrue(first.exists())
-        self.assertEqual(self.dispatch(), (*before, "A", "*" + self.folder))
+        self.assertEqual(self.dispatch(), (*before, "A", "*" + self.folder, "Scene01"))
         self.assertFalse(first.exists())
         self.assertTrue(second.exists())
         self.assertEqual(
             self.dispatch(apply_lora_to_instruction=False),
-            (*after, "B, trigger", self.folder),
+            (*after, "B, trigger", self.folder, "第2話"),
         )
         self.assertEqual(self.dispatch(), normal)
+
+    def test_filename_is_null_unless_requested(self):
+        self.assertEqual(self.node.RETURN_NAMES[-2:], ("output_folder", "filename"))
+        self.assertEqual(self.node.RETURN_TYPES[-1], "STRING")
+        self.publish(filename="Scene01")
+        self.publish()
+        self.assertEqual(self.dispatch()[4], "Scene01")
+        self.assertIsNone(self.dispatch()[4])
+        for value in (None, "", "   "):
+            self.publish(filename=value)
+            self.assertIsNone(self.dispatch()[4])
+        self.publish(filename=123)
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(self.dispatch()[2:], ("request, trigger", "*" + self.folder, None))
+
+    def test_clip_inputs_can_be_omitted_independently(self):
+        clip_inputs = ("clip_before_lora", "clip_after_lora")
+        schema = self.node.INPUT_TYPES()
+        for name in clip_inputs:
+            self.assertEqual(schema["optional"][name], ("CLIP",))
+            self.assertNotIn(name, schema["required"])
+
+        base_inputs = {name: value for name, value in self.inputs.items() if name not in clip_inputs}
+        for connected in ((), ("clip_before_lora",), ("clip_after_lora",)):
+            with self.subTest(connected=connected):
+                inputs = {**base_inputs, **{name: self.inputs[name] for name in connected}}
+                after = (inputs["model_after_lora"], inputs.get("clip_after_lora"))
+                before = (inputs["model_before_lora"], inputs.get("clip_before_lora"))
+                normal = (*after, "base, trigger", "normal", None)
+                self.assertEqual(self.node.dispatch(**inputs), normal)
+
+                self.publish("A", apply_lora=False, filename="Scene01")
+                self.publish("B", apply_lora=True)
+                self.assertEqual(
+                    self.node.dispatch(**inputs), (*before, "A", "*" + self.folder, "Scene01")
+                )
+                self.assertEqual(
+                    self.node.dispatch(**inputs), (*after, "B, trigger", "*" + self.folder, None)
+                )
+                self.assertEqual(self.node.dispatch(**inputs), normal)
 
     def test_empty_prompt_and_ui_defaults(self):
         self.publish("")
         result = self.dispatch(apply_lora_to_instruction=False, direct_output_for_instruction=False)
         self.assertEqual(
-            result, (self.inputs["model_before_lora"], self.inputs["clip_before_lora"], "", self.folder)
+            result, (self.inputs["model_before_lora"], self.inputs["clip_before_lora"], "", self.folder, None)
         )
         self.publish("")
         self.assertEqual(self.dispatch()[2], "trigger")
@@ -101,7 +141,7 @@ class DispatcherTests(unittest.TestCase):
         with self.assertLogs(level="WARNING") as log:
             result = self.dispatch(apply_lora_to_instruction=False, direct_output_for_instruction=False)
         self.assertEqual(len(log.records), 2)
-        self.assertEqual(result[2:], ("request", "*" + self.folder))
+        self.assertEqual(result[2:], ("request", "*" + self.folder, None))
 
     def test_bad_data_removed_unpublished_files_ignored(self):
         self.data.mkdir()
